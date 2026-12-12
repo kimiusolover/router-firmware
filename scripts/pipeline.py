@@ -59,6 +59,214 @@ def yaml_list(path: Path, key: str) -> list[str]:
     return values
 
 
+def parse_partitions_yaml(path: Path) -> dict[str, object]:
+    """Parse partitions.yaml into a structured python dictionary."""
+    result: dict[str, object] = {
+        "status": None,
+        "media": {},
+        "preserve": [],
+        "replaceable": [],
+        "partitions": [],
+    }
+    lines = path.read_text(encoding="utf-8").splitlines()
+    current_section = None
+    current_partition: dict[str, object] | None = None
+    current_nvmem: dict[str, object] | None = None
+
+    for raw in lines:
+        line = raw.rstrip()
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+
+        indent = len(line) - len(line.lstrip(" "))
+
+        if indent == 0:
+            if ":" in stripped and not stripped.startswith("-"):
+                key, val = stripped.split(":", 1)
+                key = key.strip()
+                val = val.strip().strip("'\"")
+                current_section = key
+                current_partition = None
+                current_nvmem = None
+                if val:
+                    result[key] = val
+            continue
+
+        if current_section == "media" and indent >= 2:
+            if ":" in stripped:
+                k, v = stripped.split(":", 1)
+                result["media"][k.strip()] = v.strip().strip("'\"")
+            continue
+
+        if current_section in ("preserve", "replaceable") and indent >= 2:
+            if stripped.startswith("- "):
+                result[current_section].append(stripped[2:].strip().strip("'\""))
+            continue
+
+        if current_section == "partitions":
+            if indent <= 2 and stripped.startswith("- "):
+                current_partition = {}
+                result["partitions"].append(current_partition)
+                current_nvmem = None
+                item = stripped[2:].strip()
+                if ":" in item:
+                    k, v = item.split(":", 1)
+                    val_str = v.strip().strip("'\"") if v.strip() else None
+                    if val_str in ("null", "~", ""):
+                        val_str = None
+                    current_partition[k.strip()] = val_str
+            elif current_partition is not None:
+                if stripped.startswith("nvmem:"):
+                    current_nvmem = None
+                    current_partition["nvmem"] = []
+                elif current_partition.get("nvmem") is not None and indent >= 6:
+                    if stripped.startswith("- "):
+                        current_nvmem = {}
+                        current_partition["nvmem"].append(current_nvmem)
+                        item = stripped[2:].strip()
+                        if ":" in item:
+                            k, v = item.split(":", 1)
+                            val_str = v.strip().strip("'\"") if v.strip() else None
+                            if val_str in ("null", "~", ""):
+                                val_str = None
+                            current_nvmem[k.strip()] = val_str
+                    elif current_nvmem is not None and ":" in stripped:
+                        k, v = stripped.split(":", 1)
+                        val_str = v.strip().strip("'\"") if v.strip() else None
+                        if val_str in ("null", "~", ""):
+                            val_str = None
+                        current_nvmem[k.strip()] = val_str
+                elif ":" in stripped:
+                    k, v = stripped.split(":", 1)
+                    val_str = v.strip().strip("'\"") if v.strip() else None
+                    if val_str in ("null", "~", ""):
+                        val_str = None
+                    current_partition[k.strip()] = val_str
+
+    return result
+
+
+def parse_num(val: object) -> int:
+    if val is None:
+        fail("missing integer value")
+    if isinstance(val, int):
+        return val
+    s = str(val).strip().strip("'\"")
+    if s.startswith("0x") or s.startswith("0X"):
+        return int(s, 16)
+    return int(s)
+
+
+def validate_storage_contract(partitions_path: Path, definition_path: Path) -> dict[str, object]:
+    parsed = parse_partitions_yaml(partitions_path)
+
+    status = parsed.get("status")
+    if status not in {"discovery", "unverified", "verified"}:
+        fail(f"{partitions_path}: invalid status")
+
+    partitions = parsed.get("partitions", [])
+    top_preserve = set(parsed.get("preserve", []))
+    top_replaceable = set(parsed.get("replaceable", []))
+
+    if partitions:
+        names = [p.get("name") for p in partitions if p.get("name") is not None]
+        if len(names) != len(partitions):
+            fail(f"{partitions_path}: partition missing name")
+        if len(names) != len(set(names)):
+            fail(f"{partitions_path}: partition names must be unique")
+
+        p_preserve = set()
+        p_replaceable = set()
+        spans = []
+
+        media = parsed.get("media", {})
+        total_bytes = None
+        if isinstance(media, dict) and "total_bytes" in media:
+            total_bytes = parse_num(media["total_bytes"])
+
+        for p in partitions:
+            p_name = str(p.get("name"))
+            preservation = p.get("preservation")
+            if preservation not in {"preserve", "replaceable"}:
+                fail(f"{partitions_path}: partition {p_name} has invalid preservation status: {preservation}")
+
+            if preservation == "preserve":
+                p_preserve.add(p_name)
+            else:
+                p_replaceable.add(p_name)
+
+            try:
+                offset = parse_num(p.get("offset"))
+                size = parse_num(p.get("size"))
+            except (ValueError, TypeError):
+                fail(f"{partitions_path}: partition {p_name} has invalid offset or size")
+
+            if offset < 0 or size <= 0:
+                fail(f"{partitions_path}: partition {p_name} has invalid offset or size")
+
+            end = offset + size
+            if total_bytes is not None and end > total_bytes:
+                fail(f"{partitions_path}: partition {p_name} bounds ({hex(offset)}..{hex(end)}) exceed media size ({hex(total_bytes)})")
+
+            spans.append((offset, end, p_name))
+
+        # Overlap check
+        spans.sort(key=lambda x: x[0])
+        for i in range(len(spans) - 1):
+            curr_off, curr_end, curr_name = spans[i]
+            next_off, next_end, next_name = spans[i + 1]
+            if curr_end > next_off:
+                fail(f"{partitions_path}: partitions overlap: {curr_name} ends at {hex(curr_end)} but {next_name} starts at {hex(next_off)}")
+
+        # Check top-level consistency if defined
+        if top_preserve and top_preserve != p_preserve:
+            fail(f"{partitions_path}: top-level preserve list does not match partition classifications")
+        if top_replaceable and top_replaceable != p_replaceable:
+            fail(f"{partitions_path}: top-level replaceable list does not match partition classifications")
+    else:
+        def_preserve = yaml_list(definition_path, "preserve")
+        if not top_preserve and not def_preserve:
+            fail(f"{partitions_path}: missing preservation policy")
+
+    return parsed
+
+
+def validate_image_target_region(device: str, target: str | tuple[int, int]) -> None:
+    _, definition_path, partitions_path = device_paths(device)
+    parsed = validate_storage_contract(partitions_path, definition_path)
+    partitions = parsed.get("partitions", [])
+    top_preserve = set(parsed.get("preserve", [])) or set(yaml_list(partitions_path, "preserve")) or set(yaml_list(definition_path, "preserve"))
+
+    if isinstance(target, str):
+        target_name = target
+        preserved_names = {p["name"] for p in partitions if p.get("preservation") == "preserve"} if partitions else top_preserve
+        if target_name in preserved_names:
+            fail(f"refusing to overwrite preserved partition: {target_name}")
+    elif isinstance(target, tuple):
+        target_offset, target_end = target
+        if partitions:
+            for p in partitions:
+                if p.get("preservation") == "preserve":
+                    p_off = parse_num(p.get("offset"))
+                    p_end = p_off + parse_num(p.get("size"))
+                    if max(target_offset, p_off) < min(target_end, p_end):
+                        fail(f"refusing to overwrite preserved region {p.get('name')} ({hex(p_off)}..{hex(p_end)})")
+        elif top_preserve:
+            fail(f"refusing to overwrite preserved region ({hex(target_offset)}..{hex(target_end)})")
+
+
+def get_preserved_partitions(device: str) -> list[str]:
+    _, definition_path, partitions_path = device_paths(device)
+    parsed = validate_storage_contract(partitions_path, definition_path)
+    partitions = parsed.get("partitions", [])
+    if partitions:
+        return [p["name"] for p in partitions if p.get("preservation") == "preserve"]
+    if parsed.get("preserve"):
+        return list(parsed["preserve"])
+    return yaml_list(partitions_path, "preserve") or yaml_list(definition_path, "preserve")
+
+
 def fail(message: str) -> None:
     raise RuntimeError(message)
 
@@ -93,15 +301,37 @@ def input_reference(path: Path) -> str:
         return str(path)
 
 
-PACKAGE_SOURCE_MAP: dict[str, list[str]] = {
-    "linux": ["linux"],
-    "systemd": ["systemd"],
-    "hostapd": ["hostapd"],
-    "nftables": ["nftables"],
-    "unbound": ["unbound"],
-    "kea": ["kea"],
-    "jool": ["jool"],
-    "router-packages": ["router-packages"],
+class PackageDependencySpec:
+    """Package dependency specification for source closure resolution."""
+
+    def __init__(self, name: str, source: str | None = None, build_deps: tuple[str, ...] = (), runtime_deps: tuple[str, ...] = (), kernel_deps: tuple[str, ...] = ()) -> None:
+        self.name = name
+        self.source = source
+        self.build_deps = build_deps
+        self.runtime_deps = runtime_deps
+        self.kernel_deps = kernel_deps
+
+    def required_packages(self) -> set[str]:
+        return set(self.build_deps) | set(self.runtime_deps) | set(self.kernel_deps)
+
+    def resolved_source(self) -> str | None:
+        return self.source
+
+
+PACKAGE_REGISTRY: dict[str, PackageDependencySpec] = {
+    "linux": PackageDependencySpec("linux", source="linux"),
+    "systemd": PackageDependencySpec("systemd", source="systemd"),
+    "hostapd": PackageDependencySpec("hostapd", source="hostapd"),
+    "nftables": PackageDependencySpec("nftables", source="nftables"),
+    "unbound": PackageDependencySpec("unbound", source="unbound"),
+    "kea": PackageDependencySpec("kea", source="kea"),
+    "jool": PackageDependencySpec("jool", source="jool"),
+    "router-packages": PackageDependencySpec("router-packages", source="router-packages"),
+    "router": PackageDependencySpec("router", build_deps=("router-packages",)),
+    "base": PackageDependencySpec("base"),
+    "kernel": PackageDependencySpec("kernel", kernel_deps=("linux",)),
+    "networking": PackageDependencySpec("networking"),
+    "wireless": PackageDependencySpec("wireless", build_deps=("hostapd",)),
 }
 
 
@@ -123,80 +353,92 @@ def validate_source_lock_fields(path: Path, values: dict[str, str], strict: bool
 
 
 def source_inventory_audit(strict: bool = False) -> list[tuple[Path, dict[str, str]]]:
-    """Perform an audit of the complete source inventory in sources/*.yaml."""
-    locks = []
+    """Validate the complete source inventory and reject duplicate source names."""
+    locks: list[tuple[Path, dict[str, str]]] = []
+    seen: dict[str, Path] = {}
     for path in sorted((ROOT / "sources").glob("*.yaml")):
         values = scalar_yaml(path)
         validate_source_lock_fields(path, values, strict)
+        name = values["name"]
+        if name in seen:
+            fail(f"duplicate source lock for name '{name}' in {path} and {seen[name]}")
+        seen[name] = path
         locks.append((path, values))
     if not locks:
         fail("no source locks found")
     return locks
 
 
-def source_locks(strict: bool) -> list[tuple[Path, dict[str, str]]]:
-    """Alias for full source inventory audit."""
-    return source_inventory_audit(strict)
-
-
 def target_required_packages(device: str) -> list[str]:
-    """Read and validate the package list for a given device target."""
+    """Resolve the target package list and its explicit dependency closure."""
     composition = firmware_device_directory(device)
     packages_file = composition / "packages.txt"
     if not packages_file.is_file():
         fail(f"missing {packages_file}")
 
-    seen = set()
     requested: list[str] = []
+    seen_requested: set[str] = set()
     for raw_line in packages_file.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
+        name = raw_line.strip()
+        if not name or name.startswith("#"):
             continue
-        if line in seen:
-            fail(f"{packages_file}: duplicate package declaration '{line}'")
-        if line not in PACKAGE_SOURCE_MAP:
-            fail(f"{packages_file}: unknown package '{line}' with no source mapping")
-        seen.add(line)
-        requested.append(line)
-    return requested
+        if name in seen_requested:
+            fail(f"{packages_file}: duplicate package declaration '{name}'")
+        seen_requested.add(name)
+        requested.append(name)
+
+    # Include current build recipes because build() executes these recipe hooks.
+    candidates = list(requested)
+    recipes_dir = ROOT / "packages"
+    if recipes_dir.is_dir():
+        for recipe in sorted(recipes_dir.glob("*/build")):
+            name = recipe.parent.name
+            if name not in candidates:
+                candidates.append(name)
+
+    resolved: list[str] = []
+    visited: set[str] = set()
+    queue = list(candidates)
+    while queue:
+        name = queue.pop(0)
+        if name in visited:
+            continue
+        spec = PACKAGE_REGISTRY.get(name)
+        if spec is None:
+            fail(f"{packages_file}: unknown package '{name}' with no dependency specification")
+        visited.add(name)
+        resolved.append(name)
+        queue.extend(dep for dep in sorted(spec.required_packages()) if dep not in visited)
+    return resolved
 
 
 def target_required_sources(device: str, strict: bool = False) -> list[tuple[Path, dict[str, str]]]:
-    """Resolve package dependencies to source locks required by the target device."""
-    requested_packages = target_required_packages(device)
+    """Resolve explicit package dependencies to source locks required by a target."""
+    required_names: list[str] = []
+    seen_names: set[str] = set()
+    for package in target_required_packages(device):
+        source_name = PACKAGE_REGISTRY[package].resolved_source()
+        if source_name is not None and source_name not in seen_names:
+            seen_names.add(source_name)
+            required_names.append(source_name)
 
-    # Map packages to source names
-    required_source_names: list[str] = []
-    seen_sources: set[str] = set()
-    for pkg in requested_packages:
-        sources = PACKAGE_SOURCE_MAP[pkg]
-        if not sources:
-            fail(f"package '{pkg}' maps to empty source list")
-        for src_name in sources:
-            if src_name not in seen_sources:
-                seen_sources.add(src_name)
-                required_source_names.append(src_name)
-
-    # Build index of available source lock files
-    available_locks: dict[str, tuple[Path, dict[str, str]]] = {}
-    for path in sorted((ROOT / "sources").glob("*.yaml")):
-        values = scalar_yaml(path)
-        src_name = values.get("name")
-        if src_name:
-            if src_name in available_locks:
-                fail(f"duplicate source lock for name '{src_name}' in {path} and {available_locks[src_name][0]}")
-            available_locks[src_name] = (path, values)
+    available: dict[str, tuple[Path, dict[str, str]]] = {}
+    for path, values in source_inventory_audit(strict=False):
+        available[values["name"]] = (path, values)
 
     resolved: list[tuple[Path, dict[str, str]]] = []
-    for src_name in required_source_names:
-        if src_name not in available_locks:
-            fail(f"missing source lock file for required source '{src_name}'")
-        path, values = available_locks[src_name]
+    for name in required_names:
+        if name not in available:
+            fail(f"missing source lock file for required source '{name}'")
+        path, values = available[name]
         validate_source_lock_fields(path, values, strict)
         resolved.append((path, values))
-
     return resolved
 
+
+def source_locks(strict: bool = False, device: str | None = None) -> list[tuple[Path, dict[str, str]]]:
+    """Return either a full inventory audit or the target's required locks."""
+    return target_required_sources(device, strict) if device is not None else source_inventory_audit(strict)
 
 def verify(device: str, strict: bool = False) -> None:
     directory, definition_path, partitions_path = device_paths(device)
@@ -209,20 +451,13 @@ def verify(device: str, strict: bool = False) -> None:
         if not (composition / name).is_file():
             fail(f"missing {composition / name}")
     definition = scalar_yaml(definition_path)
-    partitions = scalar_yaml(partitions_path)
     if definition.get("id") != device:
         fail(f"{definition_path}: id must equal {device}")
     if definition.get("status") not in {"discovery", "verified", "supported"}:
         fail(f"{definition_path}: invalid status")
-    if partitions.get("status") not in {"unverified", "verified"}:
-        fail(f"{partitions_path}: invalid status")
-    text = definition_path.read_text(encoding="utf-8")
-    preserved = ("host-block-devices", "host-uefi-variables") if definition.get("deployment") == "qemu-ovmf-only" else ("u-boot", "factory", "art")
-    for name in preserved:
-        if name not in text:
-            fail(f"{definition_path}: preserved region {name} is required")
-    target_required_sources(device, strict)
+    validate_storage_contract(partitions_path, definition_path)
 
+    source_locks(strict, device=device)
 
 def build_dir(device: str) -> Path:
     path = ROOT / "build" / device
@@ -273,7 +508,6 @@ def fetch(device: str) -> None:
     downloads.mkdir(exist_ok=True)
     for _, source in target_required_sources(device, strict=True):
         fetch_source_archive(downloads, source)
-
 
 def extract_router_packages(device: str) -> tuple[Path, str]:
     """Extract the locked internal router-packages archive for recipe use."""
@@ -687,7 +921,7 @@ def write_sbom(device: str, fixture: bool, entries: list[dict[str, object]], cre
         "hashes": [{"alg": "SHA-256", "content": entry["sha256"]}],
         "properties": [{"name": "router-firmware:format", "value": entry["format"]}],
     } for entry in entries]
-    for _, source in target_required_sources(device, strict=not fixture):
+    for _, source in source_locks(not fixture, device=device):
         components.append({
             "type": "library",
             "name": source["name"],
@@ -739,7 +973,7 @@ def attest(device: str) -> None:
             "format": image_format,
         })
     if not fixture:
-        target_required_sources(device, strict=True)
+        source_locks(strict=True, device=device)
     stamp = os.environ.get("SOURCE_DATE_EPOCH")
     created = datetime.fromtimestamp(int(stamp), timezone.utc).isoformat().replace("+00:00", "Z") if stamp else datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     sbom = write_sbom(device, fixture, entries, created)
@@ -758,7 +992,7 @@ def attest(device: str) -> None:
         "created": created,
         "release_kind": "unflashable-fixture" if fixture else "firmware-image",
         "flashable": False if fixture else True,
-        "preserved_partitions": yaml_list(device_paths(device)[1], "preserve"),
+        "preserved_partitions": get_preserved_partitions(device),
     }
     (ROOT / "dist" / f"{device}.manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     (ROOT / "dist" / "SHA256SUMS").write_text("".join(f"{entry['sha256']}  {entry['name']}\n" for entry in entries), encoding="utf-8")
@@ -773,7 +1007,7 @@ def attest(device: str) -> None:
             "device": device,
             "releaseKind": "unflashable-fixture" if fixture else "firmware-image",
             "sourceDateEpoch": stamp or None,
-            "sources": [v for _, v in target_required_sources(device, strict=not fixture)],
+            "sources": [v for _, v in source_locks(not fixture, device=device)],
             "verifier": {
                 "repository": "kimiusolover/routerctl",
                 "commit": os.environ.get("ROUTERCTL_VERIFIER_COMMIT"),
