@@ -302,20 +302,9 @@ def input_reference(path: Path) -> str:
 
 
 class PackageDependencySpec:
-    """Package dependency specification for source closure resolution.
+    """Package dependency specification for source closure resolution."""
 
-    Allows declaring explicit source mappings, build-time dependencies,
-    runtime dependencies, and kernel dependencies.
-    """
-
-    def __init__(
-        self,
-        name: str,
-        source: str | None = None,
-        build_deps: tuple[str, ...] = (),
-        runtime_deps: tuple[str, ...] = (),
-        kernel_deps: tuple[str, ...] = (),
-    ) -> None:
+    def __init__(self, name: str, source: str | None = None, build_deps: tuple[str, ...] = (), runtime_deps: tuple[str, ...] = (), kernel_deps: tuple[str, ...] = ()) -> None:
         self.name = name
         self.source = source
         self.build_deps = build_deps
@@ -338,90 +327,118 @@ PACKAGE_REGISTRY: dict[str, PackageDependencySpec] = {
     "kea": PackageDependencySpec("kea", source="kea"),
     "jool": PackageDependencySpec("jool", source="jool"),
     "router-packages": PackageDependencySpec("router-packages", source="router-packages"),
-    "router": PackageDependencySpec("router", source=None, build_deps=("router-packages",)),
-    "base": PackageDependencySpec("base", source=None),
-    "kernel": PackageDependencySpec("kernel", source=None, kernel_deps=("linux",)),
-    "networking": PackageDependencySpec("networking", source=None),
-    "wireless": PackageDependencySpec("wireless", source=None, build_deps=("hostapd",)),
+    "router": PackageDependencySpec("router", build_deps=("router-packages",)),
+    "base": PackageDependencySpec("base"),
+    "kernel": PackageDependencySpec("kernel", kernel_deps=("linux",)),
+    "networking": PackageDependencySpec("networking"),
+    "wireless": PackageDependencySpec("wireless", build_deps=("hostapd",)),
 }
 
 
-def target_required_sources(device: str) -> set[str]:
-    """Determine the source lock names required for a device target.
-
-    Computes the deterministic source closure starting from
-    devices/<device>/packages.txt and package dependency specs.
-    """
-    composition = firmware_device_directory(device)
-    packages_file = composition / "packages.txt"
-    if not packages_file.is_file():
-        fail(f"missing {packages_file}")
-
-    requested = [
-        line.strip()
-        for line in packages_file.read_text(encoding="utf-8").splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    ]
-
-    candidates = list(requested)
-    recipes_dir = ROOT / "packages"
-    if recipes_dir.is_dir():
-        for recipe in sorted(recipes_dir.glob("*/build")):
-            pkg_name = recipe.parent.name
-            if pkg_name not in candidates:
-                candidates.append(pkg_name)
-
-    visited_packages: set[str] = set()
-    required_sources: set[str] = set()
-    queue = list(candidates)
-
-    while queue:
-        pkg_name = queue.pop(0)
-        if pkg_name in visited_packages:
-            continue
-        visited_packages.add(pkg_name)
-
-        spec = PACKAGE_REGISTRY.get(pkg_name)
-        if spec is None:
-            spec = PackageDependencySpec(pkg_name, source=pkg_name)
-
-        source_name = spec.resolved_source()
-        if source_name is not None:
-            required_sources.add(source_name)
-
-        for dep in sorted(spec.required_packages()):
-            if dep not in visited_packages:
-                queue.append(dep)
-
-    return required_sources
+def validate_source_lock_fields(path: Path, values: dict[str, str], strict: bool) -> None:
+    for field in ("name", "status", "upstream", "revision", "sha256", "license", "archive"):
+        if not values.get(field):
+            fail(f"{path}: missing {field}")
+    if strict:
+        if values["status"] != "locked":
+            fail(f"{path}: source must be status: locked before this stage")
+        for field in ("upstream", "revision", "sha256", "archive"):
+            if values[field] == "unset":
+                fail(f"{path}: {field} must be pinned before this stage")
+        digest = values["sha256"]
+        if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            fail(f"{path}: sha256 must be 64 lowercase hexadecimal characters")
+        if not values["archive"].startswith("https://"):
+            fail(f"{path}: archive must use HTTPS")
 
 
-def source_locks(strict: bool = False, device: str | None = None) -> list[tuple[Path, dict[str, str]]]:
-    locks = []
-    required = target_required_sources(device) if device is not None else None
+def source_inventory_audit(strict: bool = False) -> list[tuple[Path, dict[str, str]]]:
+    """Validate the complete source inventory and reject duplicate source names."""
+    locks: list[tuple[Path, dict[str, str]]] = []
+    seen: dict[str, Path] = {}
     for path in sorted((ROOT / "sources").glob("*.yaml")):
         values = scalar_yaml(path)
-        if required is not None and values.get("name") not in required:
-            continue
-        for field in ("name", "status", "upstream", "revision", "sha256", "license", "archive"):
-            if not values.get(field):
-                fail(f"{path}: missing {field}")
-        if strict:
-            if values["status"] != "locked":
-                fail(f"{path}: source must be status: locked before this stage")
-            for field in ("upstream", "revision", "sha256", "archive"):
-                if values[field] == "unset":
-                    fail(f"{path}: {field} must be pinned before this stage")
-            digest = values["sha256"]
-            if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
-                fail(f"{path}: sha256 must be 64 lowercase hexadecimal characters")
-            if not values["archive"].startswith("https://"):
-                fail(f"{path}: archive must use HTTPS")
+        validate_source_lock_fields(path, values, strict)
+        name = values["name"]
+        if name in seen:
+            fail(f"duplicate source lock for name '{name}' in {path} and {seen[name]}")
+        seen[name] = path
         locks.append((path, values))
     if not locks:
         fail("no source locks found")
     return locks
 
+
+def target_required_packages(device: str) -> list[str]:
+    """Resolve the target package list and its explicit dependency closure."""
+    composition = firmware_device_directory(device)
+    packages_file = composition / "packages.txt"
+    if not packages_file.is_file():
+        fail(f"missing {packages_file}")
+
+    requested: list[str] = []
+    seen_requested: set[str] = set()
+    for raw_line in packages_file.read_text(encoding="utf-8").splitlines():
+        name = raw_line.strip()
+        if not name or name.startswith("#"):
+            continue
+        if name in seen_requested:
+            fail(f"{packages_file}: duplicate package declaration '{name}'")
+        seen_requested.add(name)
+        requested.append(name)
+
+    # Include current build recipes because build() executes these recipe hooks.
+    candidates = list(requested)
+    recipes_dir = ROOT / "packages"
+    if recipes_dir.is_dir():
+        for recipe in sorted(recipes_dir.glob("*/build")):
+            name = recipe.parent.name
+            if name not in candidates:
+                candidates.append(name)
+
+    resolved: list[str] = []
+    visited: set[str] = set()
+    queue = list(candidates)
+    while queue:
+        name = queue.pop(0)
+        if name in visited:
+            continue
+        spec = PACKAGE_REGISTRY.get(name)
+        if spec is None:
+            fail(f"{packages_file}: unknown package '{name}' with no dependency specification")
+        visited.add(name)
+        resolved.append(name)
+        queue.extend(dep for dep in sorted(spec.required_packages()) if dep not in visited)
+    return resolved
+
+
+def target_required_sources(device: str, strict: bool = False) -> list[tuple[Path, dict[str, str]]]:
+    """Resolve explicit package dependencies to source locks required by a target."""
+    required_names: list[str] = []
+    seen_names: set[str] = set()
+    for package in target_required_packages(device):
+        source_name = PACKAGE_REGISTRY[package].resolved_source()
+        if source_name is not None and source_name not in seen_names:
+            seen_names.add(source_name)
+            required_names.append(source_name)
+
+    available: dict[str, tuple[Path, dict[str, str]]] = {}
+    for path, values in source_inventory_audit(strict=False):
+        available[values["name"]] = (path, values)
+
+    resolved: list[tuple[Path, dict[str, str]]] = []
+    for name in required_names:
+        if name not in available:
+            fail(f"missing source lock file for required source '{name}'")
+        path, values = available[name]
+        validate_source_lock_fields(path, values, strict)
+        resolved.append((path, values))
+    return resolved
+
+
+def source_locks(strict: bool = False, device: str | None = None) -> list[tuple[Path, dict[str, str]]]:
+    """Return either a full inventory audit or the target's required locks."""
+    return target_required_sources(device, strict) if device is not None else source_inventory_audit(strict)
 
 def verify(device: str, strict: bool = False) -> None:
     directory, definition_path, partitions_path = device_paths(device)
@@ -438,19 +455,9 @@ def verify(device: str, strict: bool = False) -> None:
         fail(f"{definition_path}: id must equal {device}")
     if definition.get("status") not in {"discovery", "verified", "supported"}:
         fail(f"{definition_path}: invalid status")
-
     validate_storage_contract(partitions_path, definition_path)
 
-    locks = source_locks(strict, device=device)
-    names = {values["name"] for _, values in locks}
-    requested = {
-        line.strip() for line in (composition / "packages.txt").read_text(encoding="utf-8").splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    }
-    missing = requested - names
-    if missing:
-        fail(f"{composition / 'packages.txt'}: no source lock for {', '.join(sorted(missing))}")
-
+    source_locks(strict, device=device)
 
 def build_dir(device: str) -> Path:
     path = ROOT / "build" / device
@@ -458,43 +465,170 @@ def build_dir(device: str) -> Path:
     return path
 
 
+def validate_identifier(value: str, label: str) -> None:
+    if not value or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-" for c in value):
+        fail(f"invalid characters or empty {label}: {value!r}")
+
+
+def fetch_source_archive(downloads: Path, source: dict[str, str]) -> Path:
+    """Fetch and verify a single source archive with atomic cache publishing."""
+    validate_identifier(source["name"], "source name")
+    validate_identifier(source["revision"], "source revision")
+    destination = downloads / f"{source['name']}-{source['revision']}.source"
+    expected_sha = source["sha256"]
+
+    if destination.is_file():
+        with destination.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if digest == expected_sha:
+            return destination
+        destination.unlink(missing_ok=True)
+
+    tmp_file = downloads / f"{source['name']}-{source['revision']}.source.tmp"
+    tmp_file.unlink(missing_ok=True)
+
+    print(f"fetch {source['name']}")
+    try:
+        with urllib.request.urlopen(source["archive"]) as response, tmp_file.open("wb") as output:
+            shutil.copyfileobj(response, output)
+        with tmp_file.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if digest != expected_sha:
+            fail(f"checksum mismatch for {source['name']}")
+        tmp_file.replace(destination)
+    except Exception:
+        tmp_file.unlink(missing_ok=True)
+        raise
+    return destination
+
+
 def fetch(device: str) -> None:
     verify(device, strict=True)
     downloads = build_dir(device) / "downloads"
     downloads.mkdir(exist_ok=True)
-    for _, source in source_locks(strict=True, device=device):
-        destination = downloads / f"{source['name']}-{source['revision']}.source"
-        if not destination.exists():
-            print(f"fetch {source['name']}")
-            with urllib.request.urlopen(source["archive"]) as response, destination.open("wb") as output:
-                shutil.copyfileobj(response, output)
-        digest = hashlib.file_digest(destination.open("rb"), "sha256").hexdigest()
-        if digest != source["sha256"]:
-            destination.unlink(missing_ok=True)
-            fail(f"checksum mismatch for {source['name']}")
-
+    for _, source in target_required_sources(device, strict=True):
+        fetch_source_archive(downloads, source)
 
 def extract_router_packages(device: str) -> tuple[Path, str]:
     """Extract the locked internal router-packages archive for recipe use."""
-    source = next(
-        values for _, values in source_locks(strict=True, device=device)
+    sources = [
+        values for _, values in target_required_sources(device, strict=True)
         if values["name"] == "router-packages"
-    )
-    archive = build_dir(device) / "downloads" / f"router-packages-{source['revision']}.source"
-    package_root = build_dir(device) / "package-sources" / "router-packages"
-    shutil.rmtree(package_root, ignore_errors=True)
-    package_root.parent.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(archive, mode="r:*") as bundle:
-        members = bundle.getmembers()
-        if not members:
-            fail("router-packages archive is empty")
-        roots = {member.name.split("/", 1)[0] for member in members if member.name}
-        if len(roots) != 1:
-            fail("router-packages archive must contain exactly one top-level directory")
-        bundle.extractall(package_root.parent, filter="data")
-    extracted = package_root.parent / next(iter(roots))
-    if extracted != package_root:
-        extracted.rename(package_root)
+    ]
+    if not sources:
+        fail(f"target {device} does not require router-packages")
+    source = sources[0]
+    downloads = build_dir(device) / "downloads"
+    archive = fetch_source_archive(downloads, source)
+
+    package_sources_dir = build_dir(device) / "package-sources"
+    package_sources_dir.mkdir(parents=True, exist_ok=True)
+    if package_sources_dir.is_symlink():
+        fail(f"package-sources directory is a symlink: {package_sources_dir}")
+
+    package_root = package_sources_dir / "router-packages"
+    if package_root.is_symlink():
+        fail(f"destination package_root is a symlink: {package_root}")
+
+    staging_dir = package_sources_dir / f".tmp-extract-router-packages-{uuid.uuid4().hex}"
+    shutil.rmtree(staging_dir, ignore_errors=True)
+    staging_dir.mkdir(parents=True, exist_ok=False)
+
+    try:
+        with tarfile.open(archive, mode="r:*") as bundle:
+            members = bundle.getmembers()
+            if not members:
+                fail("router-packages archive is empty")
+
+            staging_resolved = staging_dir.resolve()
+            top_level_roots: set[str] = set()
+
+            for member in members:
+                raw_name = member.name
+                if not raw_name or raw_name.startswith("/") or raw_name.startswith("\\"):
+                    fail(f"unsafe archive member path: {raw_name}")
+
+                parts = [p for p in Path(raw_name).parts if p not in ("", ".")]
+                if not parts or any(p == ".." for p in parts):
+                    fail(f"unsafe or invalid archive member path: {raw_name}")
+
+                normalized_rel = Path(*parts)
+                member_dest = (staging_resolved / normalized_rel).resolve()
+                try:
+                    member_dest.relative_to(staging_resolved)
+                except ValueError:
+                    fail(f"unsafe archive member path: {raw_name}")
+
+                top_level_roots.add(parts[0])
+
+                if member.issym():
+                    if not member.linkname or member.linkname.startswith("/") or member.linkname.startswith("\\"):
+                        fail(f"unsafe archive symlink target: {member.linkname}")
+                    member_dir = member_dest.parent
+                    target_path = (member_dir / member.linkname).resolve()
+                    try:
+                        target_path.relative_to(staging_resolved)
+                    except ValueError:
+                        fail(f"unsafe archive symlink target: {member.linkname}")
+                elif member.islnk():
+                    if not member.linkname or member.linkname.startswith("/") or member.linkname.startswith("\\"):
+                        fail(f"unsafe archive hardlink target: {member.linkname}")
+                    target_parts = [p for p in Path(member.linkname).parts if p not in ("", ".")]
+                    if not target_parts or any(p == ".." for p in target_parts):
+                        fail(f"unsafe archive hardlink target: {member.linkname}")
+                    target_path = (staging_resolved / Path(*target_parts)).resolve()
+                    try:
+                        target_path.relative_to(staging_resolved)
+                    except ValueError:
+                        fail(f"unsafe archive hardlink target: {member.linkname}")
+                elif not (member.isfile() or member.isdir()):
+                    fail(f"unsafe archive member type for {raw_name}")
+
+            top_level_roots.discard(".")
+            top_level_roots.discard("..")
+            if len(top_level_roots) != 1:
+                fail(f"router-packages archive must contain exactly one top-level directory, found: {sorted(top_level_roots)}")
+
+            root_name = next(iter(top_level_roots))
+            if root_name in (".", "..", ""):
+                fail(f"invalid root directory name in archive: {root_name!r}")
+
+            bundle.extractall(staging_dir, filter="data")
+
+            extracted_dir = staging_dir / root_name
+            if not extracted_dir.is_dir():
+                fail(f"extraction failed to produce expected directory {extracted_dir}")
+
+            backup_dir = None
+            if package_root.exists() or package_root.is_symlink():
+                backup_dir = package_sources_dir / f".backup-router-packages-{uuid.uuid4().hex}"
+                try:
+                    package_root.rename(backup_dir)
+                except Exception as backup_err:
+                    fail(f"failed to back up existing package_root ({package_root} -> {backup_dir}): {backup_err}")
+
+            try:
+                extracted_dir.rename(package_root)
+            except Exception as publish_err:
+                if backup_dir and backup_dir.exists():
+                    try:
+                        backup_dir.rename(package_root)
+                    except Exception as rollback_err:
+                        fail(
+                            f"failed to publish new package_root ({extracted_dir} -> {package_root}): {publish_err}; "
+                            f"ROLLBACK FAILED ({backup_dir} -> {package_root}): {rollback_err}. "
+                            f"Existing backup retained at {backup_dir}"
+                        )
+                fail(f"failed to publish new package_root ({extracted_dir} -> {package_root}): {publish_err}")
+
+            if backup_dir and backup_dir.exists():
+                try:
+                    shutil.rmtree(backup_dir)
+                except Exception as cleanup_err:
+                    print(f"pipeline warning: failed to remove temporary backup directory {backup_dir}: {cleanup_err}", file=sys.stderr)
+    finally:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+
     return package_root, source["revision"]
 
 
@@ -828,20 +962,26 @@ def attest(device: str) -> None:
     image_format = "router-firmware-unflashable-fixture" if fixture else definition.get("format", "")
     if image_format not in ARTIFACT_FORMATS:
         fail(f"unsupported artifact format: {image_format or 'unset'}")
-    entries: list[dict[str, object]] = [{
-        "name": p.name,
-        "sha256": hashlib.file_digest(p.open("rb"), "sha256").hexdigest(),
-        "size": p.stat().st_size,
-        "format": image_format,
-    } for p in artifacts]
+    entries: list[dict[str, object]] = []
+    for p in artifacts:
+        with p.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        entries.append({
+            "name": p.name,
+            "sha256": digest,
+            "size": p.stat().st_size,
+            "format": image_format,
+        })
     if not fixture:
         source_locks(strict=True, device=device)
     stamp = os.environ.get("SOURCE_DATE_EPOCH")
     created = datetime.fromtimestamp(int(stamp), timezone.utc).isoformat().replace("+00:00", "Z") if stamp else datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     sbom = write_sbom(device, fixture, entries, created)
+    with sbom.open("rb") as stream:
+        sbom_digest = hashlib.file_digest(stream, "sha256").hexdigest()
     entries.append({
         "name": sbom.name,
-        "sha256": hashlib.file_digest(sbom.open("rb"), "sha256").hexdigest(),
+        "sha256": sbom_digest,
         "size": sbom.stat().st_size,
         "format": "cyclonedx-1.5-json",
     })
