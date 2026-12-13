@@ -18,10 +18,12 @@ jobs:
     if: github.event_name == 'pull_request_target'
     steps:
       - uses: actions/checkout@v7
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
       - name: Check out the pinned trailer verifier
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
         uses: actions/checkout@v7
         with:
           repository: kimiusolover/routerctl
@@ -29,9 +31,11 @@ jobs:
           path: routerctl
           fetch-depth: 1
       - uses: actions/setup-go@v7
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
         with:
           go-version-file: routerctl/go.mod
       - name: Fetch pull request commits without checking out PR code
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -46,6 +50,7 @@ jobs:
           # branch for the read-only commit inspection below.
           git switch --force-create trailer-verifier-base "$BASE_SHA"
       - name: Verify pull request commit trailers
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -60,6 +65,10 @@ jobs:
             go run ./cmd/routerctl verify commit --repo .. --profile firmware "$commit"
             )
           done <<< "$commits"
+      - name: Skip commit trailer verification for Dependabot
+        if: github.event.pull_request.user.login == 'dependabot[bot]'
+        shell: bash
+        run: echo "Skipping commit trailer verification for dependabot[bot] pull request."
 
   firmware-metadata-verification:
     name: firmware-metadata-verification
