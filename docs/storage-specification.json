@@ -1,0 +1,268 @@
+{
+  "schema": "router-firmware.storage-specification/v1",
+  "design_flow": [
+    "hardware_inventory",
+    "data_classification",
+    "lifecycle_matrix",
+    "failure_security_analysis",
+    "update_recovery_model",
+    "logical_storage_model",
+    "physical_layout"
+  ],
+  "reset_models": {
+    "reboot": {
+      "description": "Does not reset a storage class."
+    },
+    "factory_reset": {
+      "description": "Restores administrator and runtime data without erasing hardware-owned data."
+    },
+    "full_recovery": {
+      "description": "Restores the OS while retaining device-specific hardware data."
+    }
+  },
+  "classes": {
+    "BOOT": {
+      "ownership": "boot-update-subsystem",
+      "mutable": "restricted",
+      "persistence": "persistent",
+      "lifecycle": {
+        "reboot": "retain",
+        "os_update": "verified-atomic-update",
+        "factory_reset": "retain",
+        "full_recovery": "retain"
+      },
+      "failure": {
+        "impact": "critical",
+        "containment": "independent-from-system-filesystem",
+        "detection": "bootloader-verification",
+        "recovery": "known-good-fallback"
+      },
+      "security": {
+        "integrity": "critical",
+        "confidentiality": "medium",
+        "availability": "critical",
+        "writer": "boot-update-subsystem"
+      },
+      "placement": {
+        "preferred": [
+          "dedicated_partition",
+          "dedicated_mtd"
+        ],
+        "forbidden": [
+          "tmpfs"
+        ]
+      }
+    },
+    "DEVICE_DATA": {
+      "ownership": "hardware-vendor-provisioning",
+      "mutable": false,
+      "persistence": "persistent",
+      "lifecycle": {
+        "reboot": "retain",
+        "os_update": "retain",
+        "factory_reset": "retain",
+        "full_recovery": "retain"
+      },
+      "failure": {
+        "impact": "critical",
+        "containment": "outside-os-managed-storage",
+        "detection": "checksum-and-format-validation",
+        "recovery": "original-provisioning-data-only"
+      },
+      "security": {
+        "integrity": "critical",
+        "confidentiality": "critical",
+        "availability": "critical",
+        "writer": "provisioning-only"
+      },
+      "placement": {
+        "preferred": [
+          "dedicated_mtd",
+          "nvmem",
+          "dedicated_partition"
+        ],
+        "forbidden": [
+          "subvolume",
+          "directory",
+          "tmpfs"
+        ]
+      }
+    },
+    "SYSTEM": {
+      "ownership": "package-update-subsystem",
+      "mutable": "restricted",
+      "persistence": "persistent",
+      "lifecycle": {
+        "reboot": "retain",
+        "os_update": "replace-transactionally",
+        "factory_reset": "restore-initial",
+        "full_recovery": "restore"
+      },
+      "failure": {
+        "impact": "high",
+        "containment": "separate-from-config-state",
+        "detection": "signature-hash-filesystem-validation",
+        "recovery": "regenerate-or-rollback"
+      },
+      "security": {
+        "integrity": "high",
+        "confidentiality": "low",
+        "availability": "high",
+        "writer": "package-update-subsystem"
+      },
+      "placement": {
+        "preferred": [
+          "subvolume",
+          "dedicated_partition",
+          "immutable_image"
+        ],
+        "readonly_by_default": true
+      }
+    },
+    "CONFIG": {
+      "ownership": "authenticated-management-path",
+      "mutable": true,
+      "persistence": "persistent",
+      "lifecycle": {
+        "reboot": "retain",
+        "os_update": "retain",
+        "factory_reset": "initialize",
+        "full_recovery": "initialize"
+      },
+      "failure": {
+        "impact": "high",
+        "containment": "separate-from-system-lifecycle",
+        "detection": "parse-schema-semantic-policy-validation",
+        "recovery": "previous-known-good-or-default"
+      },
+      "security": {
+        "integrity": "high",
+        "confidentiality": "high",
+        "availability": "high",
+        "writer": "authenticated-management-path"
+      },
+      "placement": {
+        "preferred": [
+          "subvolume",
+          "dedicated_partition",
+          "persistent_directory"
+        ],
+        "commit": "validate-before-write-atomic-preserve-previous"
+      }
+    },
+    "STATE": {
+      "ownership": "core-services",
+      "mutable": true,
+      "persistence": "persistent-or-bounded-ephemeral",
+      "lifecycle": {
+        "reboot": "retain-or-recreate",
+        "os_update": "retain-or-migrate",
+        "factory_reset": "clear",
+        "full_recovery": "clear"
+      },
+      "failure": {
+        "impact": "medium",
+        "containment": "quota-bounded-away-from-config",
+        "detection": "size-and-structure-checks",
+        "recovery": "recreate-empty-or-reseed"
+      },
+      "security": {
+        "integrity": "medium",
+        "confidentiality": "medium",
+        "availability": "medium",
+        "writer": "owning-daemon"
+      },
+      "placement": {
+        "preferred": [
+          "subvolume",
+          "quota_directory",
+          "bounded_tmpfs"
+        ],
+        "requires_quota": true
+      }
+    },
+    "CACHE_LOG": {
+      "ownership": "runtime-services",
+      "mutable": true,
+      "persistence": "ephemeral",
+      "lifecycle": {
+        "reboot": "discard",
+        "os_update": "discard",
+        "factory_reset": "discard",
+        "full_recovery": "discard"
+      },
+      "failure": {
+        "impact": "low",
+        "containment": "strict-ram-or-flash-cap",
+        "detection": "watermark-and-oom-monitoring",
+        "recovery": "drop-oldest-and-continue"
+      },
+      "security": {
+        "integrity": "low",
+        "confidentiality": "medium",
+        "availability": "low",
+        "writer": "unprivileged-or-service-scoped"
+      },
+      "placement": {
+        "preferred": [
+          "bounded_tmpfs",
+          "ring_buffer"
+        ],
+        "tiny_flash_policy": "never-write-to-flash-by-default"
+      }
+    },
+    "DIAGNOSTICS": {
+      "ownership": "diagnostics-subsystem",
+      "mutable": true,
+      "persistence": "bounded-persistent-or-external",
+      "lifecycle": {
+        "reboot": "retain-until-bounded-expiry",
+        "os_update": "retain-or-export",
+        "factory_reset": "clear",
+        "full_recovery": "clear"
+      },
+      "failure": {
+        "impact": "low",
+        "containment": "capped-and-redacted",
+        "detection": "count-and-byte-limits",
+        "recovery": "prune-oldest-dumps"
+      },
+      "security": {
+        "integrity": "medium",
+        "confidentiality": "high",
+        "availability": "low",
+        "writer": "diagnostics-subsystem"
+      },
+      "placement": {
+        "preferred": [
+          "bounded_directory",
+          "external_export"
+        ],
+        "redaction_required": true
+      }
+    }
+  },
+  "update_recovery_rules": [
+    "No single update failure may leave BOOT or SYSTEM unbootable without a fallback path.",
+    "No failed update or full state disk may corrupt DEVICE_DATA or last-known-good CONFIG.",
+    "OS updates must be verified before activation and preserve CONFIG across upgrades.",
+    "Factory reset must not require network access or erase DEVICE_DATA."
+  ],
+  "media_policies": {
+    "tiny": {
+      "flash_wear_protection": "strict",
+      "cache_log_flash_default": false,
+      "config_commit": "atomic-validated-only",
+      "state_default": "bounded-or-offloaded"
+    },
+    "large": {
+      "separation": "subvolume-or-partition-with-quotas",
+      "update_model": "ab-or-atomic-snapshot-rollback"
+    },
+    "ram_constrained": {
+      "tmpfs_cap_required": true,
+      "oom_reserve": "mandatory",
+      "not_worth_internal_capacity": "signed_external_source"
+    }
+  }
+}
