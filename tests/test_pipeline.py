@@ -66,24 +66,26 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(closure, expected)
 
     def test_unrelated_pending_source_does_not_block_fetch(self) -> None:
-        dummy_yaml = ROOT / "sources" / "dummy_unrelated.yaml"
-        dummy_yaml.write_text(
-            "name: dummy-unrelated\n"
-            "status: pending-verification\n"
-            "upstream: https://example.com/\n"
-            "revision: unset\n"
-            "sha256: unset\n"
-            "archive: unset\n"
-            "license: MIT\n",
+        dummy_json = ROOT / "sources" / "dummy_unrelated.json"
+        dummy_json.write_text(
+            json.dumps({
+                "name": "dummy-unrelated",
+                "status": "pending-verification",
+                "upstream": "https://example.com/",
+                "revision": "unset",
+                "sha256": "unset",
+                "archive": "unset",
+                "license": "MIT",
+            }),
             encoding="utf-8",
         )
         try:
             result = self.run_pipeline("fetch", "--device", "ax23v-v1")
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("source must be status: locked", result.stderr)
-            self.assertNotIn("dummy_unrelated.yaml", result.stderr)
+            self.assertNotIn("dummy_unrelated.json", result.stderr)
         finally:
-            dummy_yaml.unlink(missing_ok=True)
+            dummy_json.unlink(missing_ok=True)
 
     def test_required_pending_source_blocks_fetch(self) -> None:
         result = self.run_pipeline("fetch", "--device", "ax23v-v1")
@@ -94,26 +96,28 @@ class PipelineTests(unittest.TestCase):
         orig_sources = {}
         required_sources = ["hostapd", "jool", "kea", "kernel", "nftables", "systemd", "unbound"]
         for src_name in required_sources:
-            path = ROOT / "sources" / f"{src_name}.yaml"
+            path = ROOT / "sources" / f"{src_name}.json"
             orig_sources[path] = path.read_text(encoding="utf-8")
             path.write_text(
-                f"name: {src_name if src_name != 'kernel' else 'linux'}\n"
-                "status: locked\n"
-                "upstream: https://example.com/\n"
-                "revision: 1\n"
-                "sha256: 0000000000000000000000000000000000000000000000000000000000000000\n"
-                "license: MIT\n"
-                "archive: https://example.com/archive.tar.gz\n",
+                json.dumps({
+                    "name": src_name if src_name != "kernel" else "linux",
+                    "status": "locked",
+                    "upstream": "https://example.com/",
+                    "revision": "1",
+                    "sha256": "0" * 64,
+                    "license": "MIT",
+                    "archive": "https://example.com/archive.tar.gz",
+                }),
                 encoding="utf-8",
             )
 
-        rp_yaml = ROOT / "sources" / "router-packages.yaml"
-        orig_sources[rp_yaml] = rp_yaml.read_text(encoding="utf-8")
-        invalid = orig_sources[rp_yaml].replace(
-            "sha256: a02deee821a1b899a5bf95c69e878a5e08b89c4933f2b5c1f2732dca1d6d67d1",
-            "sha256: invalidsha256",
+        rp_json = ROOT / "sources" / "router-packages.json"
+        orig_sources[rp_json] = rp_json.read_text(encoding="utf-8")
+        invalid = orig_sources[rp_json].replace(
+            "a02deee821a1b899a5bf95c69e878a5e08b89c4933f2b5c1f2732dca1d6d67d1",
+            "invalidsha256",
         )
-        rp_yaml.write_text(invalid, encoding="utf-8")
+        rp_json.write_text(invalid, encoding="utf-8")
         try:
             result = self.run_pipeline("fetch", "--device", "ax23v-v1")
             self.assertNotEqual(result.returncode, 0)
@@ -123,9 +127,14 @@ class PipelineTests(unittest.TestCase):
                 path.write_text(content, encoding="utf-8")
 
     def test_router_packages_revision(self) -> None:
-        rp_yaml = ROOT / "sources" / "router-packages.yaml"
-        content = rp_yaml.read_text(encoding="utf-8")
-        self.assertIn("revision: 0ea91909f8166dca42c8de4ee0f064a167eb7019", content)
+        rp_json = ROOT / "sources" / "router-packages.json"
+        content = json.loads(rp_json.read_text(encoding="utf-8"))
+        self.assertEqual(content["revision"], "0ea91909f8166dca42c8de4ee0f064a167eb7019")
+        self.assertEqual(
+            content["archive"],
+            "https://github.com/kimiusolover/router-packages/archive/"
+            "0ea91909f8166dca42c8de4ee0f064a167eb7019.tar.gz",
+        )
 
     def test_sample_image_is_deterministic_and_unflashable(self) -> None:
         artifact = ROOT / "dist" / "ax23v-v1.bin"
@@ -805,3 +814,26 @@ class PipelineUnitTests(unittest.TestCase):
 
         # Target replaceable partition should pass without exception
         pipeline.validate_image_target_region("ax23v-v1", "firmware")
+
+
+class JsonConfigTests(unittest.TestCase):
+    def test_source_lock_rejects_non_string_values(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "bad.json"
+            path.write_text('{"name": 1}', encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "string values"):
+                pipeline.source_lock(path)
+
+    def test_tiny_policy_rejects_duplicate_classification(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "features.json"
+            path.write_text(json.dumps({
+                "schema": "router-firmware.tiny-features/v1",
+                "package": "demo",
+                "required": ["a"],
+                "conditional": [{"feature": "c", "requires": ["device.x"]}],
+                "excluded": ["a"],
+                "upstream-required": ["b"],
+            }), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "classified more than once"):
+                pipeline.tiny_feature_policy(path)

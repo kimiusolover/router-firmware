@@ -335,6 +335,19 @@ PACKAGE_REGISTRY: dict[str, PackageDependencySpec] = {
 }
 
 
+def source_lock(path: Path) -> dict[str, str]:
+    """Load one JSON source lock; every field must be a string."""
+    try:
+        values = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        fail(f"{path}: invalid JSON: {error}")
+    if not isinstance(values, dict) or not all(
+        isinstance(key, str) and isinstance(value, str) for key, value in values.items()
+    ):
+        fail(f"{path}: source lock must be a JSON object with string values")
+    return values
+
+
 def validate_source_lock_fields(path: Path, values: dict[str, str], strict: bool) -> None:
     for field in ("name", "status", "upstream", "revision", "sha256", "license", "archive"):
         if not values.get(field):
@@ -356,8 +369,11 @@ def source_inventory_audit(strict: bool = False) -> list[tuple[Path, dict[str, s
     """Validate the complete source inventory and reject duplicate source names."""
     locks: list[tuple[Path, dict[str, str]]] = []
     seen: dict[str, Path] = {}
-    for path in sorted((ROOT / "sources").glob("*.yaml")):
-        values = scalar_yaml(path)
+    legacy = sorted((ROOT / "sources").glob("*.yaml")) + sorted((ROOT / "sources").glob("*.yml"))
+    if legacy:
+        fail(f"legacy YAML source lock must be converted to JSON: {legacy[0]}")
+    for path in sorted((ROOT / "sources").glob("*.json")):
+        values = source_lock(path)
         validate_source_lock_fields(path, values, strict)
         name = values["name"]
         if name in seen:
@@ -783,12 +799,12 @@ def plan_storage(device: str) -> None:
     verify(device)
     directory, definition_path, _ = device_paths(device)
     paths = {
-        "storage_specification": ROOT / "docs" / "storage-specification.yaml",
+        "storage_specification": ROOT / "docs" / "storage-specification.json",
         "storage_policy": directory / "storage-policy.yaml",
-        "capacity_specification": ROOT / "docs" / "capacity-allocation-specification.yaml",
+        "capacity_specification": ROOT / "docs" / "capacity-allocation-specification.json",
         "capacity_policy": directory / "capacity-policy.yaml",
         "storage_capabilities": directory / "storage-capabilities.yaml",
-        "planner_specification": ROOT / "docs" / "layout-planner-specification.yaml",
+        "planner_specification": ROOT / "docs" / "layout-planner-specification.json",
     }
     for label, path in paths.items():
         if not path.is_file():
@@ -835,41 +851,56 @@ def plan_storage(device: str) -> None:
 
 
 def tiny_feature_policy(path: Path) -> dict[str, object]:
-    """Parse the deliberately small YAML subset used by tiny feature policy."""
-    result: dict[str, object] = {"required": [], "conditional": [], "excluded": [], "upstream-required": []}
-    section = nested = None
-    current: dict[str, object] | None = None
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line, stripped = raw.rstrip(), raw.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if not line.startswith(" ") and ":" in line:
-            key, value = line.split(":", 1)
-            section, nested, current = key, None, None
-            if value.strip(): result[key] = value.strip().strip("'\"")
-        elif section in {"required", "excluded", "upstream-required"} and line.startswith("  - "):
-            result[section].append(stripped[2:].strip())
-        elif section == "conditional" and line.startswith("  - feature:"):
-            current = {"feature": line.split(":", 1)[1].strip(), "requires": []}; result["conditional"].append(current)
-        elif section == "conditional" and line.startswith("    requires:") and current is not None:
-            nested = "requires"
-        elif section == "conditional" and nested == "requires" and line.startswith("      - ") and current is not None:
-            current["requires"].append(stripped[2:].strip())
-        elif section in {"binaries", "units"} and line.startswith("  required:"):
-            result[section] = []; nested = "required"
-        elif section in {"binaries", "units"} and nested == "required" and line.startswith("    - "):
-            result[section].append(stripped[2:].strip())
-        else:
-            fail(f"{path}: unsupported tiny policy syntax: {raw}")
+    """Load and validate one JSON tiny feature policy."""
+    try:
+        result = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        fail(f"{path}: invalid JSON: {error}")
+    if not isinstance(result, dict):
+        fail(f"{path}: tiny policy must be a JSON object")
+    allowed = {"schema", "package", "required", "conditional", "excluded", "upstream-required", "binaries", "units"}
+    unknown = sorted(set(result) - allowed)
+    if unknown:
+        fail(f"{path}: unknown tiny policy field: {unknown[0]}")
     for field in ("schema", "package", "required", "conditional", "excluded", "upstream-required"):
         if not result.get(field): fail(f"{path}: missing or empty {field}")
     if result["schema"] != "router-firmware.tiny-features/v1": fail(f"{path}: unsupported schema")
+    if not isinstance(result["package"], str):
+        fail(f"{path}: package must be a string")
+
+    def feature_list(value: object, field: str) -> list[str]:
+        if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
+            fail(f"{path}: {field} must be a list of feature names")
+        if len(value) != len(set(value)):
+            fail(f"{path}: {field} must not contain duplicates")
+        return value
+
+    for field in ("required", "excluded", "upstream-required"):
+        feature_list(result[field], field)
+    if not isinstance(result["conditional"], list):
+        fail(f"{path}: conditional must be a list")
+    for item in result["conditional"]:
+        if not isinstance(item, dict) or set(item) != {"feature", "requires"}:
+            fail(f"{path}: conditional entries must have only feature and requires")
+        if not isinstance(item["feature"], str) or not item["feature"]:
+            fail(f"{path}: conditional feature must be a string")
+        if not feature_list(item["requires"], "conditional requires"):
+            fail(f"{path}: conditional requires must not be empty")
+    for field in ("binaries", "units"):
+        if field in result:
+            allowlist = result[field]
+            if not isinstance(allowlist, dict) or set(allowlist) != {"required"}:
+                fail(f"{path}: {field} must be an object with only required")
+            feature_list(allowlist["required"], f"{field}.required")
+            # plan_tiny consumes the flat allowlist, as the YAML parser emitted.
+            result[field] = allowlist["required"]
     names = set(result["required"]) | {str(item["feature"]) for item in result["conditional"]}
+    if len(names) != len(result["required"]) + len(result["conditional"]):
+        fail(f"{path}: feature classified more than once")
     for field in ("excluded", "upstream-required"):
         overlap = names.intersection(result[field])
         if overlap: fail(f"{path}: feature classified more than once: {', '.join(sorted(overlap))}")
     return result
-
 
 def yaml_truths(path: Path) -> dict[str, bool]:
     """Flatten true/false scalar input; unset, missing, and unknown are false."""
@@ -895,8 +926,14 @@ def plan_tiny(device: str, deployment_policy: str | None = None) -> None:
         if not policy_path.is_file(): fail(f"deployment policy is not a file: {policy_path}")
         inputs["deployment"] = yaml_truths(policy_path)
     requested = {line.strip() for line in (composition / "packages.txt").read_text(encoding="utf-8").splitlines() if line.strip() and not line.lstrip().startswith("#")}
+    legacy = sorted((ROOT / "tiny").glob("*/features.yaml")) + sorted((ROOT / "tiny").glob("*/features.yml"))
+    if legacy:
+        fail(f"legacy YAML tiny policy must be converted to JSON: {legacy[0]}")
+    policy_paths = sorted((ROOT / "tiny").glob("*/features.json"))
+    if not policy_paths:
+        fail("no tiny feature policies found")
     profiles: list[dict[str, object]] = []
-    for path in sorted((ROOT / "tiny").glob("*/features.yaml")):
+    for path in policy_paths:
         policy = tiny_feature_policy(path); package = str(policy["package"])
         if package not in requested: fail(f"{path}: package is not in {composition / 'packages.txt'}")
         selected, unresolved = list(policy["required"]), []
