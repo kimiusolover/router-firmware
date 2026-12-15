@@ -26,7 +26,7 @@ jobs:
         if: github.event.pull_request.user.login != 'dependabot[bot]'
         uses: actions/checkout@v7
         with:
-          repository: kimiusolover/routerctl
+          repository: ${{ github.repository_owner }}/routerctl
           ref: c57256536a845511002423c0601f845c1724343d
           path: routerctl
           fetch-depth: 1
@@ -82,7 +82,7 @@ jobs:
       - name: Check out pinned platform metadata
         uses: actions/checkout@v7
         with:
-          repository: kimiusolover/router-platform
+          repository: ${{ github.repository_owner }}/router-platform
           ref: 841a8af0445b1d1a46558ba1df8435d222e38cd4
           path: router-platform
       - name: Verify guarded firmware metadata
@@ -101,7 +101,7 @@ jobs:
       - name: Check out pinned platform metadata
         uses: actions/checkout@v7
         with:
-          repository: kimiusolover/router-platform
+          repository: ${{ github.repository_owner }}/router-platform
           ref: 841a8af0445b1d1a46558ba1df8435d222e38cd4
           path: router-platform
       - uses: actions/setup-python@v7
