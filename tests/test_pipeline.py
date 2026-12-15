@@ -132,7 +132,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(content["revision"], "0ea91909f8166dca42c8de4ee0f064a167eb7019")
         self.assertEqual(
             content["archive"],
-            "https://github.com/kimiusolover/router-packages/archive/"
+            "https://github.com/systemwrt/router-packages/archive/"
             "0ea91909f8166dca42c8de4ee0f064a167eb7019.tar.gz",
         )
 
@@ -168,7 +168,7 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(statement["subject"][0]["digest"]["sha256"], manifest_data["artifacts"][0]["sha256"])
             self.assertEqual(
                 statement["predicate"]["verifier"]["repository"],
-                f"{os.environ.get('GITHUB_REPOSITORY_OWNER', 'kimiusolover')}/routerctl",
+                f"{os.environ.get('GITHUB_REPOSITORY_OWNER', 'systemwrt')}/routerctl",
             )
             self.assertEqual(statement["predicate"]["generator"], "router-firmware pipeline attest")
             self.assertTrue(statement["predicate"]["human_review"]["required"])

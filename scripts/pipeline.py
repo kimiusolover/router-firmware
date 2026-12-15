@@ -1046,7 +1046,7 @@ def attest(device: str) -> None:
             "sourceDateEpoch": stamp or None,
             "sources": [v for _, v in source_locks(not fixture, device=device)],
             "verifier": {
-                "repository": f"{os.environ.get('GITHUB_REPOSITORY_OWNER', 'kimiusolover')}/routerctl",
+                "repository": f"{os.environ.get('GITHUB_REPOSITORY_OWNER', 'systemwrt')}/routerctl",
                 "commit": os.environ.get("ROUTERCTL_VERIFIER_COMMIT"),
             },
             "signatureVerification": "required-for-release",
