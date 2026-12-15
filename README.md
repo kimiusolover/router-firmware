@@ -70,7 +70,7 @@ with an exact archive URL, immutable revision, and SHA-256 digest.
 
 ## Source locks and build recipes
 
-Each `sources/*.yaml` is the single source record for one upstream component.
+Each `sources/*.json` is the single source record for one upstream component.
 Only `status: locked` records may enter the downloader; changing a revision,
 archive, or digest is a reviewable source update. The initial records name the
 primary upstream but are marked `pending-verification`, rather than inventing
@@ -108,10 +108,10 @@ The repository maintains two source validation levels:
   `fetch`, `build`, `rootfs`, `image`, and `attest` to enforce strict locking and verification
   on sources required by the target.
 - **Source Inventory Audit (`source_inventory_audit`)**: An independent audit function
-  that validates the formatting and completeness of every entry across all `sources/*.yaml`.
+  that validates the formatting and completeness of every entry across all `sources/*.json`.
 
 ### Adding a Package
-1. Add or update the corresponding source lock in `sources/<source>.yaml` (defining `name`, `status`, `upstream`, `revision`, `sha256`, `archive`, `license`).
+1. Add or update the corresponding source lock in `sources/<source>.json` (defining `name`, `status`, `upstream`, `revision`, `sha256`, `archive`, `license`).
 2. Map the package name to its required source name(s) in `PACKAGE_SOURCE_MAP` within `scripts/pipeline.py`.
 3. Declare the package in the target's composition at `devices/<device>/packages.txt`.
 4. Provide an executable build recipe in `packages/<group>/build`.
@@ -123,7 +123,7 @@ or producing a firmware image.
 
 ## Tiny package policy
 
-`tiny/<package>/features.yaml` is a reusable, machine-readable policy layer
+`tiny/<package>/features.json` is a reusable, machine-readable policy layer
 for systemd, Kea, Unbound, hostapd, and Jool. It uses the common
 `required` / `conditional` / `excluded` / `upstream-required` classification
 and never contains upstream source copies. `make plan-tiny DEVICE=ax23v-v1`
@@ -135,7 +135,7 @@ The AX23V capability input deliberately leaves VHT, HE, and mesh unset; the
 planner must not infer them from AX23 v1. The output is only a proposed build
 profile (including systemd binary and unit allowlists), never authorization to
 build, transmit, flash, or release an image. The formal contract is
-`docs/tiny-planner-specification.yaml`; the per-package policy schema is
+`docs/tiny-planner-specification.json`; the per-package policy schema is
 `schemas/tiny-features.schema.json`.
 
 ## AX23V compatibility record

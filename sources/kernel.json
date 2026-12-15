@@ -1,0 +1,9 @@
+{
+  "name": "linux",
+  "status": "pending-verification",
+  "upstream": "https://www.kernel.org/",
+  "revision": "unset",
+  "sha256": "unset",
+  "archive": "unset",
+  "license": "GPL-2.0-only"
+}
