@@ -17,9 +17,9 @@ The eventual preview rootfs must contain these target-built packages from
 locked inputs:
 
 - `pacman`, its shared-library closure, and CA certificates;
-- `pacman-key` and a pinned Router OS package-signing public key;
-- an initial Router OS keyring package; and
-- a minimal, versioned Router OS repository database.
+- `pacman-key` and a pinned SystemWrt package-signing public key;
+- an initial SystemWrt keyring package; and
+- a minimal, versioned SystemWrt repository database.
 
 The source lock must record each archive's immutable revision, HTTPS origin,
 exact archive name, and SHA-256.  The build must verify the exact archive it
@@ -28,7 +28,7 @@ the x86_64 rootfs.
 
 ## In-guest configuration
 
-`/etc/pacman.conf` must name only the signed Router OS preview repository by
+`/etc/pacman.conf` must name only the signed SystemWrt preview repository by
 default.  Upstream Arch repositories are disabled unless a separately reviewed
 policy explicitly adds one.  `SigLevel` must require package and database
 signatures; unsigned packages and unknown signing keys fail closed.
@@ -48,11 +48,11 @@ pacman is enabled.
 
 ## First boot and updates
 
-1. The image ships with the Router OS keyring and repository database already
+1. The image ships with the SystemWrt keyring and repository database already
    verified during the image build.
 2. A first-boot service initializes pacman's local trust state only if it is
    absent; it must not generate or trust a new, unpinned package-signing key.
-3. `pacman -Syu` downloads only from the configured Router OS preview
+3. `pacman -Syu` downloads only from the configured SystemWrt preview
    repository, verifies the repository and package signatures, checks free
    space, then installs into the writable guest volume.
 4. Before a transaction, the update command creates a QEMU COW rollback point.
@@ -63,9 +63,9 @@ pacman is enabled.
 
 - Locked x86_64 toolchain and package source inputs.
 - Reproducible GPT/ESP/rootfs/data-volume preview layout.
-- A target-built pacman bootstrap package and signed Router OS repository.
+- A target-built pacman bootstrap package and signed SystemWrt repository.
 - Serial-console evidence for `pacman -Q`, signature rejection, and a successful
-  installation of one Router OS package in a disposable QEMU overlay.
+  installation of one SystemWrt package in a disposable QEMU overlay.
 - A rollback test proving that the pristine preview image is unchanged after a
   failed update.
 
@@ -79,4 +79,4 @@ uses verified Arch binary archives to validate Milestone 0 locally. The initial
 dependency resolution used host pacman read-only with an empty package database;
 assembly extracts locked archives without running host package-install hooks.
 This exception does not activate in-guest pacman or replace the source-build
-and signed Router OS repository requirements above.
+and signed SystemWrt repository requirements above.

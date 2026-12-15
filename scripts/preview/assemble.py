@@ -84,7 +84,7 @@ def main():
     write(dest, 'etc/hostname', 'routeros\n')
     write(dest, 'etc/machine-id', '')
     write(dest, 'etc/fstab', f'PARTUUID={guid("root")} / ext4 defaults 0 1\n')
-    write(dest, 'etc/motd', 'Router OS QEMU binary bootstrap\nPublic test account. Serial-only Milestone 0.\n')
+    write(dest, 'etc/motd', 'SystemWrt QEMU binary bootstrap\nPublic test account. Serial-only Milestone 0.\n')
     write(dest, 'etc/profile.d/preview.sh', "export PS1='routeros-admin$ '\n")
     link(dest, 'etc/systemd/system/default.target', '/usr/lib/systemd/system/multi-user.target')
     for unit in ('systemd-networkd.service', 'systemd-networkd.socket', 'systemd-resolved.service', 'sshd.service'):
@@ -143,7 +143,7 @@ exec switch_root /newroot /usr/lib/systemd/systemd
     shutil.copyfile(WORK/'initramfs.cpio', esp/'initramfs.cpio')
     write(esp, 'loader/loader.conf', 'default routeros.conf\ntimeout 0\neditor no\n')
     cmdline = f'root=PARTUUID={guid("root")} rootfstype=ext4 rw console=ttyS0,115200n8 systemd.log_target=console'
-    write(esp, 'loader/entries/routeros.conf', 'title Router OS QEMU bootstrap\nlinux /vmlinuz-linux\ninitrd /initramfs.cpio\noptions '+cmdline+'\n')
+    write(esp, 'loader/entries/routeros.conf', 'title SystemWrt QEMU bootstrap\nlinux /vmlinuz-linux\ninitrd /initramfs.cpio\noptions '+cmdline+'\n')
     if sum(p.stat().st_size for p in esp.rglob('*') if p.is_file()) > 60*1024**2:
         raise SystemExit('ESP content exceeds 60 MiB payload limit')
     tools = WORK/'tools/usr/bin'

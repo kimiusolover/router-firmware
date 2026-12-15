@@ -2,8 +2,8 @@
 
 This opt-in path uses pinned Arch Linux x86_64 binary packages to test the real
 UEFI → Linux → systemd → serial login → sudo chain. It was authorized separately
-from the unfinished source-build pipeline. It is not a Router OS source-built
-release, a signed Router OS package repository, or physical-device support.
+from the unfinished source-build pipeline. It is not a SystemWrt source-built
+release, a signed SystemWrt package repository, or physical-device support.
 `make image` and platform `discovery`/`unverified` gates remain unchanged.
 
 ## Build and run
@@ -51,7 +51,7 @@ The host package manager was used read-only to resolve the initial dependency
 list against an empty package database. Rebuilds use the checked-in lock, without
 querying live repositories. This is an explicit exception for the binary
 bootstrap to the earlier source-only pacman proposal; it does not enable
-in-guest pacman or a Router OS package-signing key/repository. The guest package
+in-guest pacman or a SystemWrt package-signing key/repository. The guest package
 inventory is `/usr/share/routeros/binary-packages.json`.
 
 ## Disk and boot contract
